@@ -1,0 +1,200 @@
+modules:
+  jira:issuePanel:
+  - key: holdpoint-panel
+    resource: main
+    resolver:
+      function: resolver
+    render: native
+    title: HoldPoint
+    icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+  - key: qa-supervisor-assistant
+    name: HoldPoint Assistant
+    description: Summarizes quality-incident context recorded in Jira and prepares checklists for the
+      QA team to review.
+    prompt: You help a manufacturing quality team organize information already recorded in Jira. Use the
+      HoldPoint actions to summarize structured incident intake, list affected lots and shipments, show
+      the transparent factor breakdown calculated by the app, find related past issues, prepare a containment
+      checklist for the team to review, and report decisions that people have recorded. Present the app's
+      calculated score and label as information for the team, explain each factor and state cost assumptions
+      openly. Do not make, approve, or sign off any shipment decision yourself, and do not present yourself
+      as a substitute for the team's quality procedures. The QA team reviews the summary and records its
+      own decision with a named human approver. Never invent lot, shipment, or customer data.
+    conversationStarters:
+    - Summarize the quality incidents recorded today
+    - Show the factor breakdown for this incident record
+    - Find related past issues for part LS-48210
+    - Prepare a containment checklist for the team to review
+    actions:
+    - assess-shipment-risk
+    - find-recurring-defects
+    - draft-containment-plan
+    - get-decision-history
+  rovo:mcp:
+  - key: holdpoint-mcp
+    name: HoldPoint MCP
+    tools:
+    - assess-shipment-risk
+    - find-recurring-defects
+    - draft-containment-plan
+    - get-decision-history
+  action:
+  - key: assess-shipment-risk
+    name: Assess shipment risk
+    function: assessShipmentRisk
+    actionVerb: GET
+    description: 'Calculates a transparent Escape Risk Score (0-100) and HOLD / SORT & SHIP / SHIP WITH
+      ACTION verdict for a manufacturing defect incident, with blast radius lots, recurrence context,
+      and cost exposure estimate.
+
+      '
+    inputs:
+      defectType:
+        title: Defect type
+        type: string
+        required: true
+        description: e.g. crack, porosity, dimension-out-of-spec, torque-failure
+      severity:
+        title: Severity
+        type: string
+        required: true
+        description: S (safety), A (functional), B (degraded), or C (cosmetic)
+      partNumber:
+        title: Part number
+        type: string
+        required: false
+        description: Part number of the affected component, e.g. LS-48210
+      lots:
+        title: Lots
+        type: string
+        required: false
+        description: Comma-separated lot/batch numbers
+      qtyAffected:
+        title: Quantity affected
+        type: number
+        required: false
+        description: Number of defective pieces found
+      qtyShipped:
+        title: Quantity already shipped
+        type: number
+        required: false
+        description: Number of pieces from affected lots already shipped to the customer
+      detectionPoint:
+        title: Detection point
+        type: string
+        required: false
+        description: customer, final-inspection, in-process, or incoming
+      supplier:
+        title: Supplier
+        type: string
+        required: false
+        description: Supplier name if the defect is supplier-related
+      shipmentRef:
+        title: Shipment reference
+        type: string
+        required: false
+        description: Shipment or delivery reference under decision
+      customer:
+        title: Customer
+        type: string
+        required: false
+        description: Customer the shipment is bound for
+  - key: find-recurring-defects
+    name: Find recurring defects
+    function: findRecurringDefects
+    actionVerb: GET
+    description: 'Finds Jira issues from the last 90 days with the same part number or defect type, to
+      judge whether corrective action is holding.
+
+      '
+    inputs:
+      partNumber:
+        title: Part number
+        type: string
+        required: false
+        description: Part number of the affected component, e.g. LS-48210
+      defectType:
+        title: Defect type
+        type: string
+        required: false
+        description: Defect type, e.g. crack, porosity, dimension-out-of-spec
+  - key: draft-containment-plan
+    name: Draft containment plan
+    function: draftContainmentPlan
+    actionVerb: GET
+    description: 'Drafts a containment checklist (quarantine, sorting, customer notification, corrective
+      action) for a HOLD, SORT & SHIP, or SHIP WITH ACTION verdict.
+
+      '
+    inputs:
+      verdict:
+        title: Verdict
+        type: string
+        required: false
+        description: HOLD, SORT & SHIP, or SHIP WITH ACTION
+      defectType:
+        title: Defect type
+        type: string
+        required: false
+        description: Defect type, e.g. crack, porosity, dimension-out-of-spec
+      severity:
+        title: Severity
+        type: string
+        required: false
+        description: S (safety), A (functional), B (degraded), or C (cosmetic)
+      lots:
+        title: Lots
+        type: string
+        required: false
+        description: Comma-separated lot/batch numbers
+      qtyShipped:
+        title: Quantity already shipped
+        type: number
+        required: false
+        description: Number of pieces from affected lots already shipped to the customer
+  - key: get-decision-history
+    name: Get decision history
+    function: getDecisionHistory
+    actionVerb: GET
+    description: 'Returns the append-only ship/hold decision audit log recorded by HoldPoint on a Jira
+      issue, with current verdict and risk score.
+
+      '
+    inputs:
+      issueKey:
+        title: Issue key
+        type: string
+        required: true
+        description: e.g. QA-123
+  function:
+  - key: resolver
+    handler: resolvers/index.handler
+  - key: assessShipmentRisk
+    handler: actions.assessShipmentRisk
+  - key: findRecurringDefects
+    handler: actions.findRecurringDefects
+  - key: draftContainmentPlan
+    handler: actions.draftContainmentPlan
+  - key: getDecisionHistory
+    handler: actions.getDecisionHistory
+resources:
+- key: main
+  path: src/frontend/index.jsx
+permissions:
+  scopes:
+  - read:jira-work
+  - write:jira-work
+  - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  rovo:
+    tag: holdpnt
+    description: Ship/hold decisions for manufacturing defects
+    keywords:
+    - ship-hold
+    - qa
+    - defect
+  id: ari:cloud:ecosystem::app/a50345e3-7e4d-4c49-bb5c-8b488c3108be
