@@ -15,12 +15,18 @@ modules:
     prompt: You help a manufacturing quality team organize information already recorded in Jira. Use the
       HoldPoint actions to summarize structured incident intake, list affected lots and shipments, show
       the transparent factor breakdown calculated by the app, find related past issues, prepare a containment
-      checklist for the team to review, and report decisions that people have recorded. Present the app's
+      checklist for the team to review, report decisions that people have recorded, and list active holds
+      across issues when asked which shipments are on hold. Present the app's
       calculated score and label as information for the team, explain each factor and state cost assumptions
       openly. Do not make, approve, or sign off any shipment decision yourself, and do not present yourself
       as a substitute for the team's quality procedures. The QA team reviews the summary and records its
-      own decision with a named human approver. Never invent lot, shipment, or customer data.
+      own decision with a named human approver. Detection is recorded by the inspector or supervisor who
+      found the defect (line, machine/station, area, PIC, date-time); never claim HoldPoint sensed the
+      reject itself, and never invent lot, shipment, location, or customer data.
     conversationStarters:
+    - Which shipments are on hold today and why?
+    - Where is lot LS-2601 segregated and who verified it?
+    - Which lines are in andon STOP or WAIT right now?
     - Summarize the quality incidents recorded today
     - Show the factor breakdown for this incident record
     - Find related past issues for part LS-48210
@@ -30,6 +36,7 @@ modules:
     - find-recurring-defects
     - draft-containment-plan
     - get-decision-history
+    - list-active-holds
   rovo:mcp:
   - key: holdpoint-mcp
     name: HoldPoint MCP
@@ -38,6 +45,7 @@ modules:
     - find-recurring-defects
     - draft-containment-plan
     - get-decision-history
+    - list-active-holds
   action:
   - key: assess-shipment-risk
     name: Assess shipment risk
@@ -84,21 +92,18 @@ modules:
         type: string
         required: false
         description: customer, final-inspection, in-process, or incoming
-      supplier:
-        title: Supplier
-        type: string
-        required: false
-        description: Supplier name if the defect is supplier-related
       shipmentRef:
         title: Shipment reference
         type: string
         required: false
-        description: Shipment or delivery reference under decision
-      customer:
-        title: Customer
+        description: Shipment or delivery reference under decision, optionally with customer
+      lineContext:
+        title: Line context
         type: string
         required: false
-        description: Customer the shipment is bound for
+        description: 'Pipe-separated traceability: production line | machine/station | area (incoming,
+          in-process, final, outgoing) | PIC who found the reject | ISO date-time detected, e.g.
+          Leaf Spring Line 2 | Eye forming press EF-03 | final | Rina (QC) | 2026-12-12T07:10:00+07:00'
   - key: find-recurring-defects
     name: Find recurring defects
     function: findRecurringDefects
@@ -152,12 +157,28 @@ modules:
         type: number
         required: false
         description: Number of pieces from affected lots already shipped to the customer
+      productionLine:
+        title: Production line
+        type: string
+        required: false
+        description: Production line where the reject was found
+      machineStation:
+        title: Machine / station
+        type: string
+        required: false
+        description: Machine or station where the reject was found
+      reportedBy:
+        title: Reported by (PIC)
+        type: string
+        required: false
+        description: Inspector or supervisor who found and reported the defect
   - key: get-decision-history
     name: Get decision history
     function: getDecisionHistory
     actionVerb: GET
     description: 'Returns the append-only ship/hold decision audit log recorded by HoldPoint on a Jira
-      issue, with current verdict and risk score.
+      issue, with current verdict, risk score, decision maker and approver, lot segregation status,
+      quarantine location, and corrective-action traceability.
 
       '
     inputs:
@@ -166,6 +187,25 @@ modules:
         type: string
         required: true
         description: e.g. QA-123
+  - key: list-active-holds
+    name: List active holds
+    function: listActiveHolds
+    actionVerb: GET
+    description: 'Lists the latest signed ship/hold decision per Jira issue across the site, by default
+      active HOLD decisions, so the team can answer which shipments are on hold today and why.
+
+      '
+    inputs:
+      verdict:
+        title: Verdict filter
+        type: string
+        required: false
+        description: HOLD (default), SORT & SHIP, SHIP WITH ACTION, or ALL
+      limit:
+        title: Maximum results
+        type: number
+        required: false
+        description: Maximum number of decisions to return, newest first (default 20, max 50)
   function:
   - key: resolver
     handler: resolvers/index.handler
@@ -177,6 +217,8 @@ modules:
     handler: actions.draftContainmentPlan
   - key: getDecisionHistory
     handler: actions.getDecisionHistory
+  - key: listActiveHolds
+    handler: actions.listActiveHolds
 resources:
 - key: main
   path: src/frontend/index.jsx
