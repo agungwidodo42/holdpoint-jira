@@ -1,5 +1,6 @@
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
+import { extractIssueTypes, pickSubtaskIssueType, subtaskFields } from './automation.mjs';
 
 const stateKey = (issueKey) => `holdpoint:${issueKey}`;
 
@@ -86,4 +87,107 @@ export async function createIssue(projectKey, summary, descriptionText) {
   });
   if (!res.ok) throw new Error(`Create issue failed (${res.status}): ${await res.text()}`);
   return res.json();
+}
+
+const DECISION_INDEX_KEY = 'holdpoint:decision-index';
+
+export async function getDecisionIndex() {
+  const index = await kvs.get(DECISION_INDEX_KEY);
+  return Array.isArray(index) ? index : [];
+}
+
+export async function saveDecisionIndex(index) {
+  await kvs.set(DECISION_INDEX_KEY, index);
+  return index;
+}
+
+/**
+ * Discover the subtask issue type valid for THIS project, dynamically.
+ * Hardcoding issuetype name 'Subtask' fails 400 in team-managed/localized
+ * projects. createmeta is authoritative for what can be created in the
+ * project; fall back to the project resource. asApp first (same identity
+ * that creates the subtask), asUser for discovery if the app identity
+ * cannot read createmeta. Returns the issue type or null.
+ */
+export async function findSubtaskIssueType(projectKey) {
+  const attempts = [
+    () => api.asApp().requestJira(
+      route`/rest/api/3/issue/createmeta?projectKeys=${projectKey}&expand=projects.issuetypes`,
+      { method: 'GET' }),
+    () => api.asUser().requestJira(
+      route`/rest/api/3/issue/createmeta?projectKeys=${projectKey}&expand=projects.issuetypes`,
+      { method: 'GET' }),
+    () => api.asApp().requestJira(
+      route`/rest/api/3/project/${projectKey}`, { method: 'GET' }),
+  ];
+  for (const attempt of attempts) {
+    try {
+      const res = await attempt();
+      if (!res.ok) continue;
+      const picked = pickSubtaskIssueType(extractIssueTypes(await res.json()));
+      if (picked) return picked;
+    } catch (e) { /* try next discovery route */ }
+  }
+  return null;
+}
+
+/** Create a containment subtask under the incident issue. */
+export async function createSubtask(parentKey, projectKey, summary, descriptionText, { assigneeAccountId, dueDate, issueType } = {}) {
+  const post = (fields) => api.asApp().requestJira(route`/rest/api/3/issue`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  });
+  let res = await post(subtaskFields({
+    parentKey, projectKey, summary, descriptionText, issueType, assigneeAccountId, dueDate,
+  }));
+  if (!res.ok && res.status === 400) {
+    // Some project screens reject optional fields (assignee/duedate/labels
+    // not on the create screen). Retry once with required fields only;
+    // assignment/due date remain recorded in HoldPoint state.
+    const firstError = await res.text();
+    res = await post(subtaskFields({
+      parentKey, projectKey, summary, descriptionText, issueType, minimal: true,
+    }));
+    if (!res.ok) {
+      throw new Error(`Create subtask failed (${res.status}): ${await res.text()} (first attempt: ${firstError})`);
+    }
+    return res.json();
+  }
+  if (!res.ok) throw new Error(`Create subtask failed (${res.status}): ${await res.text()}`);
+  return res.json();
+}
+
+/** Add labels without overwriting labels the team already put on the issue. */
+export async function addIssueLabels(issueKey, labelsToAdd) {
+  const getRes = await api.asApp().requestJira(
+    route`/rest/api/3/issue/${issueKey}?fields=labels`, { method: 'GET' },
+  );
+  if (!getRes.ok) throw new Error(`Read labels failed (${getRes.status})`);
+  const data = await getRes.json();
+  const current = data.fields?.labels || [];
+  // One current-decision label at a time: drop stale HoldPoint verdict labels.
+  const kept = current.filter((l) => !['holdpoint-hold', 'holdpoint-sort', 'holdpoint-ship', 'andon-running', 'andon-call', 'andon-wait', 'andon-stop'].includes(l));
+  const labels = [...new Set([...kept, ...labelsToAdd])];
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { labels } }),
+  });
+  if (!res.ok) throw new Error(`Update labels failed (${res.status}): ${await res.text()}`);
+  return labels;
+}
+
+/** Store the automation event where Jira Automation rules can read/forward it. */
+export async function setIssueProperty(issueKey, propertyKey, value) {
+  const res = await api.asApp().requestJira(
+    route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(value),
+    },
+  );
+  if (!res.ok) throw new Error(`Set issue property failed (${res.status}): ${await res.text()}`);
+  return true;
 }

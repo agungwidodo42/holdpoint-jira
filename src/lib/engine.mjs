@@ -1,5 +1,9 @@
 // HoldPoint decision engine — pure, transparent, unit-testable.
 // No black box: every point of the Escape Risk Score is explained per factor.
+import {
+  normalizeArea, normalizeTimestamp, normalizeTraceability,
+  segregationChecklist, traceabilitySummary, andonSummary, normalizeAndon, AREAS,
+} from './traceability.mjs';
 
 export const DEFECT_TYPES = [
   'crack', 'porosity', 'dimension-out-of-spec', 'surface-defect',
@@ -51,6 +55,14 @@ export function normalizeIntake(raw = {}) {
     supplier: String(raw.supplier || '').trim(),
     shipmentRef: String(raw.shipmentRef || '').trim(),
     customer: String(raw.customer || '').trim(),
+    // Traceability: where the reject happened, who found it, and when.
+    // Entered manually by the inspector/supervisor who found the defect;
+    // HoldPoint does not claim to sense rejects by itself.
+    productionLine: String(raw.productionLine || '').trim(),
+    machineStation: String(raw.machineStation || '').trim(),
+    area: normalizeArea(raw.area, raw.detectionPoint),
+    reportedBy: String(raw.reportedBy || '').trim(),
+    detectedAt: normalizeTimestamp(raw.detectedAt),
     recurrenceCount90d: Math.max(0, Math.round(num(raw.recurrenceCount90d))),
     costs: { ...DEFAULT_COSTS, ...(raw.costs || {}) },
   };
@@ -149,12 +161,12 @@ export function costExposure(rawIntake, assessment) {
   };
 }
 
-export function containmentChecklist(verdict, intake) {
+export function containmentChecklist(verdict, intake, traceability) {
   const i = normalizeIntake(intake);
   const base = [
     `Quarantine suspect lots: ${i.lots.join(', ') || '(record lot numbers)'}`,
-    'Tag and segregate suspect stock; block in ERP/WMS',
-    'Notify QA Supervisor and production planning',
+    ...segregationChecklist(i, traceability),
+    'Notify QA Supervisor and production planning — production must know which lots are stopped and why',
   ];
   if (verdict === 'HOLD') {
     return [
@@ -184,7 +196,7 @@ export function containmentChecklist(verdict, intake) {
   ];
 }
 
-export function evidencePack({ issueKey, intake, assessment, blast, cost, decision }) {
+export function evidencePack({ issueKey, intake, assessment, blast, cost, decision, decisions, traceability, andon }) {
   const i = normalizeIntake(intake);
   const lines = [
     `HoldPoint evidence pack — ${issueKey || 'issue'}`,
@@ -203,11 +215,26 @@ export function evidencePack({ issueKey, intake, assessment, blast, cost, decisi
     ...cost.assumptions.map((a) => `  * ${a}`),
     '',
     decision
-      ? `Decision: ${decision.verdict} — approved by ${decision.approver} at ${decision.decidedAt}. Rationale: ${decision.rationale}`
+      ? `Decision: ${decision.verdict} — decided by ${decision.decisionMaker || decision.approver}, approved/signed off by ${decision.approver} at ${decision.decidedAt}. Rationale: ${decision.rationale}`
       : 'Decision: pending sign-off.',
+    ...((decisions || []).length > 1
+      ? ['Decision history (append-only):',
+        ...decisions.map((d) => `  - ${d.decidedAt} ${d.verdict} — decided by ${d.decisionMaker || d.approver}, approved by ${d.approver}: ${d.rationale}`)]
+      : []),
+    '',
+    'STOP-CALL-WAIT (andon):',
+    `  ${andonSummary(andon)}`,
+    ...normalizeAndon(andon).history.map((h) =>
+      `  - Andon ${h.state} at ${h.changedAt} by ${h.changedBy} (${h.source})${h.reason ? `: ${h.reason}` : ''}`),
+    '  Physical trigger: andon label + structured event forwarded by Jira Automation webhook to MES/andon-board gateway; HoldPoint does not directly control the machine without that integration.',
+    '',
+    'Traceability & segregation:',
+    ...traceabilitySummary(i, traceability).split('\n').map((l) => `  ${l}`),
+    ...normalizeTraceability(traceability).lotStatusHistory.map((h) =>
+      `  - Lot status ${h.status} at ${h.changedAt} by ${h.changedBy} (location ${h.location || '-'}, tag ${h.tag || '-'}, disposition ${h.disposition})${h.note ? `: ${h.note}` : ''}`),
     '',
     'Containment checklist:',
-    ...containmentChecklist(decision?.verdict || assessment.verdict, i).map((s, n) => `  ${n + 1}. ${s}`),
+    ...containmentChecklist(decision?.verdict || assessment.verdict, i, traceability).map((s, n) => `  ${n + 1}. ${s}`),
     '',
     '8D starter: D1 team, D2 problem (5W2H from intake above), D3 containment (checklist), D4 root cause (Ishikawa 4M: Man/Machine/Material/Method), D5 corrective action, D6 validation, D7 prevention, D8 closure.',
   ];
@@ -222,6 +249,23 @@ export const SEED_INCIDENTS = [
       lots: ['LS-2601', 'LS-2602'], qtyAffected: 420, qtyShipped: 0,
       detectionPoint: 'final-inspection', supplier: 'Internal', shipmentRef: 'SHP-8841',
       customer: 'OEM Truck Plant', recurrenceCount90d: 2,
+      productionLine: 'Leaf Spring Line 2', machineStation: 'Eye forming press EF-03',
+      area: 'final', reportedBy: 'Final inspector — Rina (QC)', detectedAt: '2026-12-12T07:10:00+07:00',
+    },
+    andon: { state: 'STOP', changedBy: 'Final inspector — Rina (QC)', changedAt: '2026-12-12T07:12:00+07:00', reason: 'Severity S crack at final inspection; line stopped, lots quarantined', history: [{ state: 'STOP', changedBy: 'Final inspector — Rina (QC)', changedAt: '2026-12-12T07:12:00+07:00', reason: 'Severity S crack at final inspection; line stopped, lots quarantined', source: 'assessment' }] },
+    traceability: {
+      lotStatus: 'segregated', quarantineLocation: 'Quarantine Cage Q-2, Rack A',
+      segregationTag: 'Red HOLD tag HP-2601 (issue key + lot + qty + date)',
+      segregationVerifiedBy: 'Production PIC — Dedi', segregationVerifiedAt: '2026-12-12T07:35:00+07:00',
+      lotStatusHistory: [
+        { status: 'quarantined', location: 'Final inspection hold area', tag: 'Red HOLD tag HP-2601', disposition: 'pending', changedBy: 'Final inspector — Rina (QC)', changedAt: '2026-12-12T07:15:00+07:00', note: 'Suspect lots stopped before loading; truck not yet departed.' },
+        { status: 'segregated', location: 'Quarantine Cage Q-2, Rack A', tag: 'Red HOLD tag HP-2601 (issue key + lot + qty + date)', disposition: 'sort', changedBy: 'Production PIC — Dedi', changedAt: '2026-12-12T07:35:00+07:00', note: 'Count verified on floor; separate pallet, blocked in ERP.' },
+      ],
+      correctiveAction: {
+        action: 'Check eye-forming die clearance and incoming bar hardness; 100% sort quarantined lots',
+        pic: 'QA Supervisor', dueDate: '2026-12-13', effectiveness: 'pending',
+        verifiedBy: '', verifiedAt: '', disposition: 'sort', note: '',
+      },
     },
   },
   {
@@ -231,6 +275,23 @@ export const SEED_INCIDENTS = [
       lots: ['LS-2518'], qtyAffected: 180, qtyShipped: 120,
       detectionPoint: 'customer', supplier: 'Internal', shipmentRef: 'SHP-8790',
       customer: 'OEM Truck Plant', recurrenceCount90d: 1,
+      productionLine: 'Leaf Spring Line 1', machineStation: 'Drilling station DR-02',
+      area: 'outgoing', reportedBy: 'Customer quality contact (escape report)', detectedAt: '2026-12-11T15:40:00+07:00',
+    },
+    andon: { state: 'WAIT', changedBy: 'QA Supervisor', changedAt: '2026-12-11T15:45:00+07:00', reason: 'Customer escape; production waiting for QA decision, remaining lot held', history: [{ state: 'WAIT', changedBy: 'QA Supervisor', changedAt: '2026-12-11T15:45:00+07:00', reason: 'Customer escape; production waiting for QA decision, remaining lot held', source: 'assessment' }] },
+    traceability: {
+      lotStatus: 'sorting', quarantineLocation: 'Quarantine Cage Q-1, Rack C',
+      segregationTag: 'Red HOLD tag HP-2518',
+      segregationVerifiedBy: 'Warehouse PIC — Budi', segregationVerifiedAt: '2026-12-11T16:20:00+07:00',
+      lotStatusHistory: [
+        { status: 'quarantined', location: 'Outgoing staging lane 3', tag: 'Red HOLD tag HP-2518', disposition: 'pending', changedBy: 'QA Supervisor', changedAt: '2026-12-11T16:00:00+07:00', note: 'Remaining stock stopped; 120 pcs already at customer under containment.' },
+        { status: 'sorting', location: 'Quarantine Cage Q-1, Rack C', tag: 'Red HOLD tag HP-2518', disposition: 'sort', changedBy: 'Warehouse PIC — Budi', changedAt: '2026-12-11T16:20:00+07:00', note: 'Segregation verified; sorting with go/no-go gauge.' },
+      ],
+      correctiveAction: {
+        action: 'Replace worn drill jig locator; add first-piece dimension check per shift',
+        pic: 'Production Engineering', dueDate: '2026-12-14', effectiveness: 'pending',
+        verifiedBy: '', verifiedAt: '', disposition: 'sort', note: '',
+      },
     },
   },
   {
@@ -240,6 +301,22 @@ export const SEED_INCIDENTS = [
       lots: ['LS-2605'], qtyAffected: 65, qtyShipped: 0,
       detectionPoint: 'in-process', supplier: 'Paint supplier', shipmentRef: '',
       customer: 'Aftermarket distributor', recurrenceCount90d: 0,
+      productionLine: 'Paint Line 1', machineStation: 'Paint booth PB-01',
+      area: 'in-process', reportedBy: 'Paint operator — Sari', detectedAt: '2026-12-12T06:05:00+07:00',
+    },
+    andon: { state: 'CALL', changedBy: 'Paint operator — Sari', changedAt: '2026-12-12T06:06:00+07:00', reason: 'Rust spots in-process; QA/supervisor help requested, lot segregated for rework', history: [{ state: 'CALL', changedBy: 'Paint operator — Sari', changedAt: '2026-12-12T06:06:00+07:00', reason: 'Rust spots in-process; QA/supervisor help requested, lot segregated for rework', source: 'manual' }] },
+    traceability: {
+      lotStatus: 'segregated', quarantineLocation: 'Paint rework rack R-4',
+      segregationTag: 'Yellow REWORK tag RW-2605',
+      segregationVerifiedBy: 'Paint leader — Andi', segregationVerifiedAt: '2026-12-12T06:30:00+07:00',
+      lotStatusHistory: [
+        { status: 'segregated', location: 'Paint rework rack R-4', tag: 'Yellow REWORK tag RW-2605', disposition: 'rework', changedBy: 'Paint leader — Andi', changedAt: '2026-12-12T06:30:00+07:00', note: 'Kept apart from OK painted stock awaiting packing.' },
+      ],
+      correctiveAction: {
+        action: 'Adjust pre-treatment rinse time; rework rust spots and re-inspect',
+        pic: 'Paint leader — Andi', dueDate: '2026-12-15', effectiveness: 'pending',
+        verifiedBy: '', verifiedAt: '', disposition: 'rework', note: '',
+      },
     },
   },
   {
@@ -249,6 +326,22 @@ export const SEED_INCIDENTS = [
       lots: ['UB-114', 'UB-115'], qtyAffected: 900, qtyShipped: 300,
       detectionPoint: 'final-inspection', supplier: 'Fastener supplier', shipmentRef: 'SHP-8855',
       customer: 'OEM Truck Plant', recurrenceCount90d: 3,
+      productionLine: 'Assembly Line 3', machineStation: 'Torque station TQ-05',
+      area: 'final', reportedBy: 'Final inspector — Joko (QC)', detectedAt: '2026-12-12T05:50:00+07:00',
+    },
+    andon: { state: 'WAIT', changedBy: 'Final inspector — Joko (QC)', changedAt: '2026-12-12T05:55:00+07:00', reason: 'Torque failure severity A; production waiting for QA decision, lots held', history: [{ state: 'WAIT', changedBy: 'Final inspector — Joko (QC)', changedAt: '2026-12-12T05:55:00+07:00', reason: 'Torque failure severity A; production waiting for QA decision, lots held', source: 'assessment' }] },
+    traceability: {
+      lotStatus: 'quarantined', quarantineLocation: 'Quarantine Cage Q-2, Rack B',
+      segregationTag: 'Red HOLD tag HP-UB114',
+      segregationVerifiedBy: '', segregationVerifiedAt: '',
+      lotStatusHistory: [
+        { status: 'quarantined', location: 'Quarantine Cage Q-2, Rack B', tag: 'Red HOLD tag HP-UB114', disposition: 'pending', changedBy: 'Final inspector — Joko (QC)', changedAt: '2026-12-12T06:10:00+07:00', note: 'Awaiting production PIC segregation verification; 300 pcs shipped need customer containment.' },
+      ],
+      correctiveAction: {
+        action: 'Calibrate torque wrench TQ-05; audit fastener supplier lot UB-114/UB-115 hardness',
+        pic: 'QA Supervisor', dueDate: '2026-12-13', effectiveness: 'pending',
+        verifiedBy: '', verifiedAt: '', disposition: 'pending', note: '',
+      },
     },
   },
 ];

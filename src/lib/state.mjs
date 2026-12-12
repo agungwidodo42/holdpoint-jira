@@ -4,6 +4,7 @@
 // resolvers read goes through here so a legacy/partial state can never
 // crash the panel: unknown shapes become safe defaults, never exceptions.
 import { normalizeIntake, blastRadius, costExposure } from './engine.mjs';
+import { normalizeTraceability, normalizeAndon } from './traceability.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -77,6 +78,7 @@ function normalizeRecurring(raw) {
 function normalizeDecisions(raw) {
   return arr(raw).filter(isObj).map((d) => ({
     verdict: str(d.verdict),
+    decisionMaker: str(d.decisionMaker) || str(d.approver),
     approver: str(d.approver),
     rationale: str(d.rationale),
     decidedAt: str(d.decidedAt),
@@ -103,6 +105,42 @@ export function normalizeSavedState(raw) {
     cost: normalizeCost(raw.cost, intake, assessment),
     recurring: normalizeRecurring(raw.recurring),
     decisions: normalizeDecisions(raw.decisions),
+    subtasks: arr(raw.subtasks).filter(isObj).map((t) => ({
+      key: str(t.key), step: str(t.step), status: str(t.status, 'Created'),
+      assignee: str(t.assignee), dueDate: str(t.dueDate), createdAt: str(t.createdAt),
+    })).filter((t) => t.key),
+    automationEvents: arr(raw.automationEvents).filter(isObj).map((e) => ({
+      eventId: str(e.eventId), type: str(e.type), verdict: str(e.verdict),
+      machineAction: str(e.machineAction), decidedAt: str(e.decidedAt),
+      andonState: str(e.andonState), andonLabel: str(e.andonLabel),
+      decisionRef: str(e.decisionRef), source: str(e.source),
+      delivery: isObj(e.delivery) ? {
+        mode: str(e.delivery.mode), status: str(e.delivery.status),
+        label: str(e.delivery.label), issueProperty: str(e.delivery.issueProperty),
+        note: str(e.delivery.note),
+      } : { mode: '', status: '', label: '', issueProperty: '', note: '' },
+      lots: strArr(e.lots), shipmentsAffected: strArr(e.shipmentsAffected),
+      productionLine: str(e.productionLine), machineStation: str(e.machineStation),
+      area: str(e.area), reportedBy: str(e.reportedBy), detectedAt: str(e.detectedAt),
+      decisionMaker: str(e.decisionMaker), approver: str(e.approver),
+      lotStatus: str(e.lotStatus), quarantineLocation: str(e.quarantineLocation),
+      segregationTag: str(e.segregationTag), disposition: str(e.disposition),
+    })),
+    traceability: normalizeTraceability(raw.traceability),
+    // Andon MUST survive normalization — dropping it here made the panel
+    // show RUNNING for a signed HOLD severity-S decision (live-test bug).
+    andon: normalizeAndon(raw.andon),
+    syncLog: arr(raw.syncLog).filter(isObj).map((e) => ({
+      type: str(e.type), decisionRef: str(e.decisionRef), source: str(e.source),
+      actions: strArr(e.actions), syncedAt: str(e.syncedAt), note: str(e.note),
+    })),
+    decisionSync: isObj(raw.decisionSync) ? {
+      decisionRef: str(raw.decisionSync.decisionRef),
+      status: str(raw.decisionSync.status),
+      syncedAt: str(raw.decisionSync.syncedAt),
+      source: str(raw.decisionSync.source),
+    } : null,
+    sampleTraceability: raw.sampleTraceability === true,
     updatedAt: str(raw.updatedAt),
     seed: raw.seed === true,
   };
